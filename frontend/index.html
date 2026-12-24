@@ -5,6 +5,17 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CharchaNotes</title>
+    <script>
+      // Apply the saved colour theme before first paint (see src/lib/theme.ts).
+      (function () {
+        var choice = null;
+        try { choice = localStorage.getItem("charchanotes-theme"); } catch (e) {}
+        if (choice !== "light" && choice !== "dark") {
+          choice = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.dataset.theme = choice;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

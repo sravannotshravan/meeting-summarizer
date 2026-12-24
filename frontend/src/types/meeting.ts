@@ -38,6 +38,43 @@ export interface SpeakerTranscript {
   segments: SpeakerTranscriptSegment[];
 }
 
+export interface SpeakerClip {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface SpeakerSample {
+  speaker: string;
+  default_label: string;
+  talk_time: number;
+  turns: number;
+  clips: SpeakerClip[];
+}
+
+/** A retrieved chunk: a moment in a meeting, or part of its summary. */
+export interface SearchSource {
+  meeting_id: string;
+  title: string;
+  created_at: string;
+  kind: "transcript" | "summary";
+  start: number;
+  end: number;
+  speakers: string[];
+  excerpt: string;
+}
+
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export type ChatEvent =
+  | { type: "sources"; sources: SearchSource[]; query: string }
+  | { type: "token"; text: string }
+  | { type: "done" }
+  | { type: "error"; message: string };
+
 export interface ActionItem {
   task: string;
   assignee: string;

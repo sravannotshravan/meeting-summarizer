@@ -1,6 +1,10 @@
 import type {
+  ChatEvent,
+  ChatTurn,
   Meeting,
+  SearchSource,
   Transcript,
+  SpeakerSample,
   SpeakerTranscript,
   Summary,
 } from "../types/meeting";
@@ -14,18 +18,29 @@ async function request<T>(
   endpoint: string,
   options?: RequestInit,
 ): Promise<T> {
+  // Page URLs share paths with the API (/meetings/<id>): ask for JSON and
+  // skip the HTTP cache so the browser never answers with the cached page.
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    cache: "no-store",
     ...options,
     headers: {
+      Accept: "application/json",
       "Content-Type": "application/json",
       ...(options?.headers || {}),
     },
   });
 
   if (!response.ok) {
-    throw new Error(
-      `API request failed: ${response.status} ${response.statusText}`,
-    );
+    let message = `Request failed (${response.status})`;
+
+    try {
+      const body = await response.json();
+      if (typeof body?.detail === "string") message = body.detail;
+    } catch {
+      // not JSON
+    }
+
+    throw new Error(message);
   }
 
   return response.json();
@@ -123,6 +138,96 @@ export async function retryMeeting(
     "/meetings/" + id + "/retry",
     { method: "POST" },
   );
+}
+
+export async function getSearchStatus(): Promise<{
+  indexed_meetings: string[];
+  chunks: number;
+  embedding_model: string;
+  chunk_size: number;
+  chunk_overlap: number;
+}> {
+  return request("/search/status");
+}
+
+export async function searchMeetings(
+  query: string,
+  meetingId?: string,
+  limit = 10,
+): Promise<{ query: string; results: SearchSource[] }> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  if (meetingId) params.set("meeting_id", meetingId);
+
+  return request(`/search?${params}`);
+}
+
+/**
+ * Ask a question about one meeting or all of them. The answer arrives as
+ * JSON lines; each event is passed to onEvent as soon as it is read.
+ */
+export async function streamChat(
+  body: { question: string; meeting_id?: string; history: ChatTurn[] },
+  onEvent: (event: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/chat`, {
+    method: "POST",
+    cache: "no-store",
+    headers: { Accept: "application/x-ndjson", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!response.ok || !response.body) {
+    let message = `Chat failed (${response.status})`;
+    try {
+      const data = await response.json();
+      if (typeof data?.detail === "string") message = data.detail;
+    } catch {
+      // not JSON
+    }
+    throw new Error(message);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      if (line.trim()) onEvent(JSON.parse(line) as ChatEvent);
+    }
+  }
+
+  if (buffer.trim()) onEvent(JSON.parse(buffer) as ChatEvent);
+}
+
+export function mediaUrl(id: string): string {
+  return `${API_BASE_URL}/meetings/${id}/audio`;
+}
+
+export async function getSpeakerSamples(
+  id: string,
+): Promise<SpeakerSample[]> {
+  return request<SpeakerSample[]>(`/meetings/${id}/speaker-samples`);
+}
+
+/** Save speaker names and (re)generate the summary with them. */
+export async function summarizeMeeting(
+  id: string,
+  names: Record<string, string>,
+): Promise<{ id: string; status: string; speaker_names: Record<string, string> }> {
+  return request(`/meetings/${id}/summarize`, {
+    method: "POST",
+    body: JSON.stringify({ names }),
+  });
 }
 
 export async function updateSpeakerNames(

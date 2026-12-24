@@ -1,45 +1,21 @@
-import { useEffect, useState } from "react";
-import {
-  Check,
-  CheckSquare,
-  FileAudio,
-
-  LoaderCircle,
-  Mic,
-  Plus,
-  Search,
-  Settings,
-  Sparkles,
-  Trash2,
-  X,
-} from "lucide-react";
-
-import "./App.css";
-
-import { deleteMeeting, getMeetings } from "./lib/api";
-import type { Meeting } from "./types/meeting";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Check, FileVideo, LoaderCircle, Mic, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+
+
+import AppHeader from "./components/AppHeader";
 import NewMeetingModal from "./components/NewMeetingModal";
+import StatusPill from "./components/StatusPill";
+import { deleteMeeting, getMeetings, renameMeeting } from "./lib/api";
+import { formatDate, formatLength, languageName } from "./lib/format";
+import { loadPreferences } from "./lib/preferences";
+import { isWorking } from "./lib/status";
+import type { Meeting } from "./types/meeting";
 
-function formatDuration(seconds: number | null): string {
-  if (seconds === null) {
-    return "—";
-  }
+const VIDEO_EXTENSIONS = [".mp4", ".webm", ".mov", ".mkv"];
 
-  const totalSeconds = Math.round(seconds);
-  const minutes = Math.floor(totalSeconds / 60);
-  const remainingSeconds = totalSeconds % 60;
-
-  return `${minutes}m ${remainingSeconds}s`;
-}
-
-function formatDate(dateString: string): string {
-  const date = new Date(dateString);
-
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
+function isVideoFile(name: string): boolean {
+  return VIDEO_EXTENSIONS.some((extension) => name.toLowerCase().endsWith(extension));
 }
 
 function App() {
@@ -47,391 +23,347 @@ function App() {
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [query, setQuery] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isSelectionMode, setIsSelectionMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
 
-  useEffect(() => {
-    async function loadMeetings() {
-      try {
-        setLoading(true);
-        setError(null);
+  function startRename(meeting: Meeting) {
+    setRenamingId(meeting.id);
+    setRenameDraft(meeting.title);
+    setRenameError(null);
+  }
 
-        const data = await getMeetings();
-        setMeetings(data);
-      } catch (err) {
-        console.error(err);
-        setError("Unable to connect to the CharchaNotes backend.");
-      } finally {
-        setLoading(false);
-      }
+  function cancelRename() {
+    setRenamingId(null);
+    setRenameError(null);
+  }
+
+  async function saveRename(meeting: Meeting) {
+    const title = renameDraft.trim();
+    if (!title) {
+      setRenameError("Give the meeting a name.");
+      return;
     }
+    if (title === meeting.title) {
+      cancelRename();
+      return;
+    }
+    setRenameSaving(true);
+    try {
+      const updated = await renameMeeting(meeting.id, title);
+      setMeetings((current) =>
+        current.map((item) => (item.id === meeting.id ? { ...item, title: updated.title } : item)),
+      );
+      cancelRename();
+    } catch (error) {
+      setRenameError(error instanceof Error ? error.message : "The name couldn't be saved. Try again.");
+    } finally {
+      setRenameSaving(false);
+    }
+  }
 
-    loadMeetings();
+  const load = useCallback(async () => {
+    const data = await getMeetings();
+    setMeetings(data);
+    setError(null);
   }, []);
 
-  const filteredMeetings = meetings.filter((meeting) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      meeting.title.toLowerCase().includes(q) ||
-      meeting.original_filename.toLowerCase().includes(q) ||
-      (meeting.language && meeting.language.toLowerCase().includes(q))
+  useEffect(() => {
+    getMeetings()
+      .then(setMeetings)
+      .catch(() => setError("CharchaNotes can't reach its backend. Check that the containers are running, then reload."))
+      .finally(() => setLoading(false));
+  }, [load]);
+
+  const anyWorking = meetings.some((meeting) => isWorking(meeting.status));
+
+  useEffect(() => {
+    if (!anyWorking) return;
+
+    const timer = setInterval(() => {
+      load().catch(() => undefined);
+    }, 4000);
+
+    return () => clearInterval(timer);
+  }, [anyWorking, load]);
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return meetings;
+
+    return meetings.filter(
+      (meeting) =>
+        meeting.title.toLowerCase().includes(needle) ||
+        meeting.original_filename.toLowerCase().includes(needle) ||
+        languageName(meeting.language).toLowerCase().includes(needle),
     );
-  });
+  }, [meetings, query]);
 
-  const totalDuration = meetings.reduce(
-    (total, meeting) => total + (meeting.duration ?? 0),
-    0,
-  );
+  const totalLength = meetings.reduce((sum, meeting) => sum + (meeting.duration ?? 0), 0);
+  const needNames = meetings.filter((meeting) => meeting.status === "awaiting_speakers");
 
-  const processedMeetings = meetings.filter(
-    (meeting) => meeting.status === "completed",
-  ).length;
-
-  const handleMeetingCreated = (newMeetingId: string) => {
-    setIsModalOpen(false);
-    navigate(`/meetings/${newMeetingId}`);
-  };  const toggleSelection = (meetingId: string) => {
-    setSelectedIds((current) => {
+  const toggle = (meetingId: string) =>
+    setSelected((current) => {
       const next = new Set(current);
       if (next.has(meetingId)) next.delete(meetingId);
       else next.add(meetingId);
       return next;
     });
-  };
 
-  const selectVisibleMeetings = () => {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      filteredMeetings.forEach((meeting) => next.add(meeting.id));
-      return next;
-    });
-  };
-
-  const clearSelection = () => {
-    setSelectedIds(new Set());
-    setIsSelectionMode(false);
+  const stopSelecting = () => {
+    setSelected(new Set());
+    setSelecting(false);
     setDeleteError(null);
   };
 
-  const handleDeleteSelected = async () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0 || isDeleting) return;
+  const deleteSelected = async () => {
+    const ids = Array.from(selected);
+    if (ids.length === 0 || deleting) return;
 
-    const noun = ids.length === 1 ? "meeting" : "meetings";
-    if (!window.confirm("Delete " + ids.length + " " + noun + " and all of their files?")) return;
+    const noun = ids.length === 1 ? "meeting" : `${ids.length} meetings`;
+    if (loadPreferences().confirmDelete && !window.confirm(`Delete ${noun}, with recordings and notes?`)) return;
 
     try {
-      setIsDeleting(true);
+      setDeleting(true);
       setDeleteError(null);
-      await Promise.all(ids.map((id) => deleteMeeting(id)));
-      setMeetings((current) =>
-        current.filter((meeting) => !selectedIds.has(meeting.id)),
-      );
-      clearSelection();
+      await Promise.all(ids.map((meetingId) => deleteMeeting(meetingId)));
+      setMeetings((current) => current.filter((meeting) => !selected.has(meeting.id)));
+      stopSelecting();
     } catch (err) {
-      setDeleteError(
-        err instanceof Error ? err.message : "Unable to delete the selected meetings.",
-      );
+      setDeleteError(err instanceof Error ? err.message : "Some meetings couldn't be deleted.");
     } finally {
-      setIsDeleting(false);
+      setDeleting(false);
     }
   };
 
-
   return (
-    <div className="app">
+    <div className="page">
       <NewMeetingModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onSuccess={handleMeetingCreated}
+        onSuccess={(meetingId) => {
+          setIsModalOpen(false);
+          navigate(`/meetings/${meetingId}`);
+        }}
       />
 
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Sparkles size={18} />
+      <AppHeader />
+
+      <main className="home">
+        <div className="home-head">
+          <div>
+            <h1>Meetings</h1>
+            {meetings.length > 0 && (
+              <p className="home-summary">
+                {meetings.length} {meetings.length === 1 ? "recording" : "recordings"}
+                {totalLength > 0 && `, ${formatLength(totalLength)} in total`}
+              </p>
+            )}
           </div>
-          <span>CharchaNotes</span>
-        </div>
 
-        <button
-          className="new-meeting"
-          onClick={() => setIsModalOpen(true)}
-        >
-          <Plus size={18} />
-          New meeting
-        </button>
-<div className="sidebar-section">
-          <div className="section-label">Recent</div>
-
-          {meetings.slice(0, 5).map((meeting) => (
-            <div
-              className="meeting-item"
-              key={meeting.id}
-              onClick={() => navigate(`/meetings/${meeting.id}`)}
-              style={{ cursor: "pointer" }}
-            >
-              <div className="meeting-dot" />
-
-              <div>
-                <div className="meeting-name">{meeting.title}</div>
-                <div className="meeting-date">
-                  {formatDate(meeting.created_at)}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="sidebar-bottom">          <button
-            className="nav-item settings-nav-item"
-            onClick={() => navigate("/settings")}
-          >
-            <Settings size={18} />
-            Settings
+          <button className="button button--primary" onClick={() => setIsModalOpen(true)}>
+            <Plus size={17} />
+            New meeting
           </button>
         </div>
-      </aside>
 
-      <main className="main">
-        <header className="topbar">
-          <div className="search">
-            <Search size={18} />
-
-            <input
-              placeholder="Search meetings..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-
-            <kbd>⌘ K</kbd>
-          </div>
-
-          <div className="status">
-            <span className="status-dot" />
-            Local AI
-          </div>
-        </header>
-
-        <div className="content">
-          <div className="page-header">
-            <div>
-              <p className="eyebrow">YOUR WORKSPACE</p>
-
-              <h1>Meetings</h1>
-
-              <p className="subtitle">
-                Your recordings, transcripts and summaries in one place.
-              </p>
-            </div>
-
+        {needNames.length > 0 && (
+          <div className="home-callout">
+            <strong>
+              {needNames.length === 1
+                ? "One meeting is waiting for speaker names."
+                : `${needNames.length} meetings are waiting for speaker names.`}
+            </strong>
+            <span>Name the speakers so the summary can be written.</span>
             <button
-              className="primary-button"
-              onClick={() => setIsModalOpen(true)}
+              className="button button--secondary"
+              onClick={() => navigate(`/meetings/${needNames[0].id}`)}
             >
-              <Plus size={18} />
+              Name speakers in {needNames[0].title}
+            </button>
+          </div>
+        )}
+
+        {meetings.length > 0 && (
+          <div className="home-tools">
+            <label className="search-field">
+              <Search size={16} />
+              <span className="visually-hidden">Search meetings</span>
+              <input
+                type="search"
+                placeholder="Search by title, file or language"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+
+            {selecting ? (
+              <div className="selection-bar">
+                <span>{selected.size} selected</span>
+                <button
+                  className="button button--quiet"
+                  onClick={() => setSelected(new Set(filtered.map((meeting) => meeting.id)))}
+                  disabled={filtered.length === 0}
+                >
+                  Select all
+                </button>
+                <button
+                  className="button button--quiet button--danger"
+                  onClick={deleteSelected}
+                  disabled={selected.size === 0 || deleting}
+                >
+                  <Trash2 size={15} />
+                  {deleting ? "Deleting" : "Delete"}
+                </button>
+                <button className="button button--quiet" onClick={stopSelecting}>
+                  <X size={15} />
+                  Done
+                </button>
+              </div>
+            ) : (
+              <button className="button button--quiet" onClick={() => setSelecting(true)}>
+                Select
+              </button>
+            )}
+          </div>
+        )}
+
+        {deleteError && <p className="inline-error">{deleteError}</p>}
+
+        {loading && (
+          <p className="home-empty">
+            <LoaderCircle className="spinner" size={18} /> Loading meetings
+          </p>
+        )}
+
+        {!loading && error && (
+          <div className="home-empty">
+            <strong>Backend unavailable</strong>
+            <span>{error}</span>
+            <button className="button button--secondary" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+          </div>
+        )}
+
+        {!loading && !error && meetings.length === 0 && (
+          <div className="home-empty home-empty--first">
+            <strong>Add your first recording</strong>
+            <span>
+              Upload a meeting as audio or video. CharchaNotes transcribes it,
+              asks you who each voice belongs to, and writes the summary, all on
+              this computer.
+            </span>
+            <button className="button button--primary" onClick={() => setIsModalOpen(true)}>
+              <Plus size={17} />
               New meeting
             </button>
           </div>
+        )}
 
-          <section className="stats">
-            <div className="stat-card">
-              <div className="stat-icon">
-                <Mic size={19} />
-              </div>
+        {!loading && !error && meetings.length > 0 && filtered.length === 0 && (
+          <p className="home-empty">No meetings match "{query}".</p>
+        )}
 
-              <div>
-                <span>Total meetings</span>
-                <strong>{meetings.length}</strong>
-              </div>
-            </div>
+        {!loading && !error && filtered.length > 0 && (
+          <ul className="meeting-list">
+            {filtered.map((meeting) => {
+              const isSelected = selected.has(meeting.id);
+              const video = isVideoFile(meeting.original_filename);
 
-            <div className="stat-card">
-              <div className="stat-icon">
-                <FileAudio size={19} />
-              </div>
-
-              <div>
-                <span>Recorded time</span>
-                <strong>
-                  {Math.floor(totalDuration / 60)}m{" "}
-                  {Math.round(totalDuration % 60)}s
-                </strong>
-              </div>
-            </div>
-
-            <div className="stat-card">
-              <div className="stat-icon">
-                <Sparkles size={19} />
-              </div>
-
-              <div>
-                <span>AI processed</span>
-                <strong>{processedMeetings}</strong>
-              </div>
-            </div>
-          </section>
-
-          <section className="meetings-section">
-            <div className="section-heading">
-              <h2>
-                {searchQuery.trim()
-                  ? "Search results (" + filteredMeetings.length + ")"
-                  : "Recent meetings"}
-              </h2>
-
-              <div className="meeting-selection-actions">
-                {isSelectionMode ? (
-                  <>
-                    <span className="selection-count">{selectedIds.size} selected</span>
-                    <button className="selection-button" onClick={selectVisibleMeetings} disabled={filteredMeetings.length === 0}>
-                      <CheckSquare size={14} />
-                      Select visible
+              return (
+                <li key={meeting.id} className={isSelected ? "is-selected" : ""}>
+                  {selecting && (
+                    <button
+                      className={"row-check" + (isSelected ? " is-checked" : "")}
+                      aria-pressed={isSelected}
+                      aria-label={`Select ${meeting.title}`}
+                      onClick={() => toggle(meeting.id)}
+                    >
+                      {isSelected && <Check size={13} />}
                     </button>
-                    <button className="bulk-delete-button" onClick={handleDeleteSelected} disabled={selectedIds.size === 0 || isDeleting}>
-                      <Trash2 size={14} />
-                      {isDeleting ? "Deleting..." : "Delete selected"}
-                    </button>
-                    <button className="selection-button" onClick={clearSelection}>
-                      <X size={14} />
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button className="selection-button" onClick={() => setIsSelectionMode(true)}>
-                    <CheckSquare size={14} />
-                    Select
-                  </button>
-                )}
+                  )}
 
-                {searchQuery.trim() && (
-                  <button className="filter-button" onClick={() => setSearchQuery("")}>
-                    Clear search
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {deleteError && <div className="bulk-delete-error">{deleteError}</div>}
-
-            {loading && (
-              <div className="empty-state">
-                <LoaderCircle className="spinner" size={24} />
-                <span>Loading meetings...</span>
-              </div>
-            )}
-
-            {!loading && error && (
-              <div className="error-state">
-                <strong>Backend unavailable</strong>
-                <span>{error}</span>
-
-                <button
-                  onClick={() => window.location.reload()}
-                  className="retry-button"
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-
-            {!loading && !error && filteredMeetings.length === 0 && (
-              <div className="empty-state">
-                <FileAudio size={28} />
-                <strong>
-                  {searchQuery.trim()
-                    ? "No matching meetings found"
-                    : "No meetings yet"}
-                </strong>
-                <span>
-                  {searchQuery.trim()
-                    ? "Try adjusting your search query."
-                    : "Upload a recording to get started."}
-                </span>
-                {!searchQuery.trim() && (
-                  <button
-                    className="primary-button"
-                    style={{ marginTop: "12px" }}
-                    onClick={() => setIsModalOpen(true)}
-                  >
-                    <Plus size={16} />
-                    New meeting
-                  </button>
-                )}
-              </div>
-            )}
-
-            {!loading && !error && filteredMeetings.length > 0 && (
-              <div className="meeting-grid">
-                {filteredMeetings.map((meeting) => (
-                  <article
-                    className={"meeting-card " + (selectedIds.has(meeting.id) ? "selected" : "")}
-                    key={meeting.id}
-                    onClick={() => navigate(`/meetings/${meeting.id}`)}
-                    style={{ cursor: "pointer" }}
-                  >
-                    {isSelectionMode && (
-                      <button
-                        className={"meeting-select-checkbox " + (selectedIds.has(meeting.id) ? "checked" : "")}
-                        aria-label={"Select " + meeting.title}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          toggleSelection(meeting.id);
-                        }}
-                      >
-                        {selectedIds.has(meeting.id) ? <Check size={14} /> : null}
+                  {renamingId === meeting.id ? (
+                    <form
+                      className="row-rename"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void saveRename(meeting);
+                      }}
+                    >
+                      <span className="meeting-row-kind" aria-hidden="true">
+                        {video ? <FileVideo size={18} /> : <Mic size={18} />}
+                      </span>
+                      <div className="row-rename-field">
+                        <input
+                          autoFocus
+                          value={renameDraft}
+                          aria-label="Meeting name"
+                          maxLength={200}
+                          disabled={renameSaving}
+                          onChange={(event) => setRenameDraft(event.target.value)}
+                          onFocus={(event) => event.currentTarget.select()}
+                          onKeyDown={(event) => event.key === "Escape" && cancelRename()}
+                        />
+                        {renameError && (
+                          <span className="row-rename-error" role="alert">
+                            {renameError}
+                          </span>
+                        )}
+                      </div>
+                      <button type="submit" className="button button--primary" disabled={renameSaving}>
+                        {renameSaving ? <LoaderCircle size={15} className="spinner" /> : <Check size={15} />}
+                        Save
                       </button>
-                    )}
-
-                    <div className="card-icon">
-                      <FileAudio size={22} />
-                    </div>
-
-                    <div className="card-content">
-                      <div className="card-top">
-                        <span
-                          className={
-                            meeting.status === "completed"
-                              ? "processed"
-                              : "processing"
-                          }
-                        >
-                          {meeting.status}
-                        </span>
-
-                        <span>{formatDate(meeting.created_at)}</span>
-                      </div>
-
-                      <h3>{meeting.title}</h3>
-
-                      <p>{meeting.original_filename}</p>
-
-                      <div className="card-footer">
-                        <span>{formatDuration(meeting.duration)}</span>
-
-                        <span>{meeting.language?.toUpperCase() ?? "—"}</span>
-
+                      <button type="button" className="button button--quiet" onClick={cancelRename}>
+                        Cancel
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                    <button
+                      className="meeting-row"
+                      onClick={() =>
+                        selecting ? toggle(meeting.id) : navigate(`/meetings/${meeting.id}`)
+                      }
+                    >
+                      <span className="meeting-row-kind" aria-hidden="true">
+                        {video ? <FileVideo size={18} /> : <Mic size={18} />}
+                      </span>
+                      <span className="meeting-row-title">
+                        <strong>{meeting.title}</strong>
+                        <span>{meeting.original_filename}</span>
+                      </span>
+                      <span className="meeting-row-date">{formatDate(meeting.created_at)}</span>
+                      <span className="meeting-row-length">{formatLength(meeting.duration)}</span>
+                      <span className="meeting-row-lang">{languageName(meeting.language)}</span>
+                      <StatusPill status={meeting.status} />
+                    </button>
+                      {!selecting && (
                         <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            navigate(`/meetings/${meeting.id}`);
-                          }}
+                          className="icon-button row-rename-button"
+                          aria-label={`Rename ${meeting.title}`}
+                          title="Rename"
+                          onClick={() => startRename(meeting)}
                         >
-                          Open
+                          <Pencil size={15} />
                         </button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
+                      )}
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </main>
     </div>
   );

@@ -3,7 +3,6 @@ import {
   AlertCircle,
   FileAudio,
   LoaderCircle,
-  Sparkles,
   UploadCloud,
   X,
 } from "lucide-react";
@@ -115,7 +114,7 @@ export default function NewMeetingModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!file) {
-      setError("Please select an audio or video file.");
+      setError("Choose a recording to upload.");
       return;
     }
 
@@ -130,7 +129,7 @@ export default function NewMeetingModal({
       const errorMessage =
         err instanceof Error
           ? err.message
-          : "Failed to upload recording. Check server connection.";
+          : "The upload failed. Check that the backend is running.";
       setError(errorMessage);
     } finally {
       setIsUploading(false);
@@ -141,24 +140,25 @@ export default function NewMeetingModal({
     <div className="modal-overlay" onClick={onClose}>
       <div
         className="modal-container"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-meeting-title"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
           <div className="modal-title-group">
-            <div className="modal-icon">
-              <Sparkles size={18} />
-            </div>
             <div>
-              <h2>New Meeting</h2>
-              <p>Upload a recording to transcribe, diarize, and summarize.</p>
+              <h2 id="new-meeting-title">New meeting</h2>
+              <p>Upload a recording. You'll name the speakers before the summary is written.</p>
             </div>
           </div>
 
           <button
             type="button"
-            className="modal-close-btn"
+            className="icon-button"
             onClick={onClose}
             disabled={isUploading}
+            aria-label="Close"
           >
             <X size={18} />
           </button>
@@ -198,7 +198,7 @@ export default function NewMeetingModal({
                 </div>
                 <button
                   type="button"
-                  className="change-file-btn"
+                  className="button button--quiet"
                   onClick={(e) => {
                     e.stopPropagation();
                     setFile(null);
@@ -215,22 +215,22 @@ export default function NewMeetingModal({
                   <UploadCloud size={30} />
                 </div>
                 <div className="dropzone-text">
-                  <strong>Drop your audio or video file here</strong>
-                  <span>or click to browse from your device</span>
+                  <strong>Drop a recording here</strong>
+                  <span>or click to choose a file</span>
                 </div>
                 <div className="dropzone-formats">
-                  Supports MP3, M4A, WAV, MP4, WEBM, OGG, FLAC
+                  MP4, WebM, MP3, M4A, WAV, OGG or FLAC
                 </div>
               </div>
             )}
           </div>
 
           <div className="form-group">
-            <label htmlFor="meeting-title">Meeting Title</label>
+            <label htmlFor="meeting-title">Title</label>
             <input
               id="meeting-title"
               type="text"
-              placeholder="e.g., Q3 Product Strategy Review"
+              placeholder="Weekly product sync"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               disabled={isUploading}
@@ -240,7 +240,7 @@ export default function NewMeetingModal({
           <div className="modal-footer">
             <button
               type="button"
-              className="secondary-btn"
+              className="button button--quiet"
               onClick={onClose}
               disabled={isUploading}
             >
@@ -248,18 +248,18 @@ export default function NewMeetingModal({
             </button>
             <button
               type="submit"
-              className="primary-btn-submit"
+              className="button button--primary"
               disabled={isUploading || !file}
             >
               {isUploading ? (
                 <>
                   <LoaderCircle className="spinner" size={16} />
-                  <span>Processing...</span>
+                  <span>Uploading</span>
                 </>
               ) : (
                 <>
-                  <Sparkles size={16} />
-                  <span>Start AI Pipeline</span>
+                  <UploadCloud size={16} />
+                  <span>Upload and transcribe</span>
                 </>
               )}
             </button>

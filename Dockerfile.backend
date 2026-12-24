@@ -54,9 +54,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3.12-venv \
     && rm -rf /var/lib/apt/lists/*
 
-# Install pip for Python 3.12.
-RUN curl -sS https://bootstrap.pypa.io/get-pip.py \
-    | python3.12
+# pip without downloading anything: python3.12-venv bundles it. The venv's python
+# comes first on PATH, so python3 / python3.12 / pip below all use it.
+RUN python3.12 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH \
+    PIP_DEFAULT_TIMEOUT=120 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # Make python3 point to Python 3.12 inside the container.
 RUN ln -sf /usr/bin/python3.12 /usr/local/bin/python3 \
@@ -74,22 +77,50 @@ COPY --from=whisper-builder /opt/whisper/ /usr/local/
 # ============================================================
 # Python dependencies
 # ============================================================
-COPY requirements.txt .
+COPY requirements.txt requirements.lock requirements-gpu.lock ./
 
 # Install CUDA-enabled PyTorch first.
 #
 # Using the cu128 index ensures that torch/torchaudio are
 # CUDA-enabled rather than accidentally getting CPU wheels.
+# Only the torch/torchaudio wheels come from the PyTorch index (--no-deps): it sends its
+# dependency downloads to files.pythonhosted.org, which some networks block. Their
+# dependencies (NVIDIA CUDA libraries etc.) are hash-checked in requirements.lock below.
+# TORCH_INDEX / GPU_LIBS can be switched to a CPU-only build:
+#   --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cpu --build-arg GPU_LIBS=0
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128
+ARG GPU_LIBS=1
 RUN python3.12 -m pip install --no-cache-dir \
-    --index-url https://download.pytorch.org/whl/cu128 \
-    "torch>=2.2.0" \
-    "torchaudio>=2.2.0"
+    --retries 10 --timeout 120 \
+    --index-url ${TORCH_INDEX} \
+    --no-deps \
+    "torch==2.9.1" \
+    "torchaudio==2.9.1"
+
+# CUDA libraries for torch (NVIDIA wheels + triton), from PyTorch's own fast CDN.
+# Hash-checked against the SHA-256 values published on official PyPI.
+RUN if [ "$GPU_LIBS" = "1" ]; then \
+      python3.12 -m pip install --no-cache-dir \
+        --retries 10 --timeout 120 \
+        --index-url https://download.pytorch.org/whl/cu128 \
+        --require-hashes --no-deps \
+        -r requirements-gpu.lock; \
+    fi
 
 # Install the rest of the application dependencies from PyPI.
 # The already-installed CUDA PyTorch versions satisfy the
 # torch/torchaudio requirements above.
+# requirements.lock pins every package with SHA-256 hashes taken from official PyPI
+# (pypi.org). PYPI_INDEX can point at a mirror if your network blocks
+# files.pythonhosted.org; --require-hashes rejects any file whose hash differs from
+# PyPI's, so a mirror cannot change what gets installed. --no-deps: the lock already
+# lists every dependency, including torch's own (torch itself comes from the step above).
+ARG PYPI_INDEX=https://pypi.org/simple/
 RUN python3.12 -m pip install --no-cache-dir \
-    -r requirements.txt
+    --retries 10 --timeout 120 \
+    --index-url ${PYPI_INDEX} \
+    --require-hashes --no-deps \
+    -r requirements.lock
 
 RUN ldconfig
 

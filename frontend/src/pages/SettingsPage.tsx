@@ -1,218 +1,132 @@
-import { useEffect, useState } from "react";
-import {
-  ArrowLeft,
-  Check,
-  ChevronDown,
-  Gauge,
-  Info,
-  Save,
-  Settings2,
-  ShieldCheck,
-  Sparkles,
-  Waypoints,
-} from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { Check } from "lucide-react";
 
+import AppHeader from "../components/AppHeader";
 import { API_BASE_URL } from "../lib/api";
-
-const SETTINGS_KEY = "charchanotes-settings";
-
-type Preferences = {
-  confirmDelete: boolean;
-  autoFollowTranscript: boolean;
-  playbackSpeed: string;
-};
-
-const DEFAULT_PREFERENCES: Preferences = {
-  confirmDelete: true,
-  autoFollowTranscript: true,
-  playbackSpeed: "1",
-};
-
-function loadPreferences(): Preferences {
-  try {
-    const stored = localStorage.getItem(SETTINGS_KEY);
-    return stored
-      ? { ...DEFAULT_PREFERENCES, ...JSON.parse(stored) }
-      : DEFAULT_PREFERENCES;
-  } catch {
-    return DEFAULT_PREFERENCES;
-  }
-}
+import {
+  loadPreferences,
+  savePreferences,
+  type Preferences,
+} from "../lib/preferences";
 
 export default function SettingsPage() {
-  const navigate = useNavigate();
   const [preferences, setPreferences] = useState<Preferences>(loadPreferences);
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => {
-    setSaved(false);
-  }, [preferences]);
-
-  const updatePreference = <K extends keyof Preferences>(
-    key: K,
-    value: Preferences[K],
-  ) => {
-    setPreferences((current) => ({ ...current, [key]: value }));
-  };
-
-  const savePreferences = () => {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(preferences));
+  const update = <K extends keyof Preferences>(key: K, value: Preferences[K]) => {
+    const next = { ...preferences, [key]: value };
+    setPreferences(next);
+    savePreferences(next);
     setSaved(true);
   };
 
   return (
-    <div className="settings-page">
-      <header className="settings-header">
-        <button className="settings-back" onClick={() => navigate("/")}>
-          <ArrowLeft size={17} />
-          Back to meetings
-        </button>
+    <div className="page">
+      <AppHeader />
 
-        <div className="settings-heading">
-          <div className="settings-heading-icon">
-            <Settings2 size={19} />
-          </div>
-          <div>
-            <p className="eyebrow">WORKSPACE PREFERENCES</p>
-            <h1>Settings</h1>
-          </div>
+      <main className="settings">
+        <div className="settings-head">
+          <h1>Settings</h1>
+          <p>
+            Changes save as you make them and apply to this browser.
+            {saved && (
+              <span className="settings-saved">
+                <Check size={14} /> Saved
+              </span>
+            )}
+          </p>
         </div>
 
-        <button className="settings-save-button" onClick={savePreferences}>
-          {saved ? <Check size={15} /> : <Save size={15} />}
-          {saved ? "Saved" : "Save changes"}
-        </button>
-      </header>
+        <section className="settings-group">
+          <h2>Playback</h2>
 
-      <main className="settings-content">
-        <section className="settings-intro">
-          <span className="settings-kicker">
-            <Sparkles size={13} />
-            Local by design
-          </span>
-          <h2>Make CharchaNotes feel like yours.</h2>
-          <p>
-            These preferences are stored in this browser. Your recordings,
-            transcripts, and summaries remain in the local CharchaNotes data
-            directory.
-          </p>
+          <label className="settings-row">
+            <span>
+              <strong>Show captions</strong>
+              <small>Show the current line, with the speaker's name, over the video.</small>
+            </span>
+            <input
+              className="switch"
+              type="checkbox"
+              checked={preferences.showCaptions}
+              onChange={(event) => update("showCaptions", event.target.checked)}
+            />
+          </label>
+
+          <label className="settings-row">
+            <span>
+              <strong>Follow playback in the transcript</strong>
+              <small>Keep the line being spoken in view as the recording plays.</small>
+            </span>
+            <input
+              className="switch"
+              type="checkbox"
+              checked={preferences.autoFollowTranscript}
+              onChange={(event) => update("autoFollowTranscript", event.target.checked)}
+            />
+          </label>
+
+          <label className="settings-row">
+            <span>
+              <strong>Playback speed</strong>
+              <small>The speed recordings start at.</small>
+            </span>
+            <select
+              value={preferences.playbackSpeed}
+              onChange={(event) => update("playbackSpeed", event.target.value)}
+            >
+              {["0.75", "1", "1.25", "1.5", "1.75", "2"].map((value) => (
+                <option key={value} value={value}>
+                  {value}×
+                </option>
+              ))}
+            </select>
+          </label>
         </section>
 
-        <div className="settings-grid">
-          <section className="settings-card">
-            <div className="settings-card-heading">
-              <div className="settings-card-icon blue">
-                <Waypoints size={17} />
-              </div>
-              <div>
-                <h3>Transcript experience</h3>
-                <p>Choose how the meeting page follows your audio.</p>
-              </div>
-            </div>
+        <section className="settings-group">
+          <h2>Deleting</h2>
 
-            <label className="settings-row">
-              <span>
-                <strong>Follow active segment</strong>
-                <small>Scroll the transcript as audio plays.</small>
-              </span>
-              <input
-                className="settings-switch"
-                type="checkbox"
-                checked={preferences.autoFollowTranscript}
-                onChange={(event) =>
-                  updatePreference("autoFollowTranscript", event.target.checked)
-                }
-              />
-            </label>
+          <label className="settings-row">
+            <span>
+              <strong>Ask before deleting</strong>
+              <small>Confirm before a meeting and its recording are removed.</small>
+            </span>
+            <input
+              className="switch"
+              type="checkbox"
+              checked={preferences.confirmDelete}
+              onChange={(event) => update("confirmDelete", event.target.checked)}
+            />
+          </label>
+        </section>
 
-            <label className="settings-row">
-              <span>
-                <strong>Playback speed</strong>
-                <small>Default speed for the meeting audio player.</small>
-              </span>
-              <span className="settings-select">
-                <select
-                  value={preferences.playbackSpeed}
-                  onChange={(event) =>
-                    updatePreference("playbackSpeed", event.target.value)
-                  }
-                >
-                  <option value="0.75">0.75×</option>
-                  <option value="1">1×</option>
-                  <option value="1.25">1.25×</option>
-                  <option value="1.5">1.5×</option>
-                  <option value="2">2×</option>
-                </select>
-                <ChevronDown size={13} />
-              </span>
-            </label>
-          </section>
+        <section className="settings-group">
+          <h2>On this computer</h2>
+          <p className="settings-note">
+            Recordings, transcripts and summaries stay in the CharchaNotes data
+            folder. Nothing is sent to an online AI service.
+          </p>
 
-          <section className="settings-card">
-            <div className="settings-card-heading">
-              <div className="settings-card-icon amber">
-                <ShieldCheck size={17} />
-              </div>
-              <div>
-                <h3>Safety</h3>
-                <p>Keep destructive actions intentional.</p>
-              </div>
+          <dl className="settings-facts">
+            <div>
+              <dt>Speech to text</dt>
+              <dd>whisper.cpp, small model</dd>
             </div>
-
-            <label className="settings-row">
-              <span>
-                <strong>Confirm before deleting</strong>
-                <small>Ask before removing meetings and recordings.</small>
-              </span>
-              <input
-                className="settings-switch"
-                type="checkbox"
-                checked={preferences.confirmDelete}
-                onChange={(event) =>
-                  updatePreference("confirmDelete", event.target.checked)
-                }
-              />
-            </label>
-          </section>
-
-          <section className="settings-card settings-system-card">
-            <div className="settings-card-heading">
-              <div className="settings-card-icon green">
-                <Gauge size={17} />
-              </div>
-              <div>
-                <h3>Local AI runtime</h3>
-                <p>Current connection details used by this browser.</p>
-              </div>
+            <div>
+              <dt>Telling voices apart</dt>
+              <dd>pyannote community-1</dd>
             </div>
-
-            <div className="settings-detail">
-              <span>Backend endpoint</span>
-              <code>{API_BASE_URL}</code>
+            <div>
+              <dt>Summaries</dt>
+              <dd>Qwen3-8B through llama.cpp, temperature 0.1</dd>
             </div>
-            <div className="settings-detail">
-              <span>Summarization model</span>
-              <strong>Qwen3-8B via llama.cpp</strong>
+            <div>
+              <dt>Backend address</dt>
+              <dd>{API_BASE_URL || window.location.origin}</dd>
             </div>
-            <div className="settings-detail">
-              <span>Speech model</span>
-              <strong>whisper.cpp · ggml-small</strong>
-            </div>
-            <div className="settings-detail">
-              <span>Speaker model</span>
-              <strong>pyannote community-1</strong>
-            </div>
-          </section>
-        </div>
-
-        <div className="settings-note">
-          <Info size={15} />
-          <span>
-            CharchaNotes does not upload meeting content to a cloud service.
-            Model serving and processing run through your local stack.
-          </span>
-        </div>
+          </dl>
+        </section>
       </main>
     </div>
   );

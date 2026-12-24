@@ -1,8 +1,10 @@
 # CharchaNotes
 
-CharchaNotes is a local-first meeting transcription and notes application. It accepts audio/video recordings, creates a timestamped transcript, identifies speakers, aligns speakers to transcript segments, generates a structured summary with a local Qwen model, and lets you review everything in a synchronized web UI.
+CharchaNotes is a local-first meeting transcription and notes application. It accepts audio/video recordings, creates a timestamped transcript, identifies speakers, aligns speakers to transcript segments, asks you who each voice belongs to, generates a structured summary with a local Qwen model, and lets you watch, read, search and chat with your meetings in one web UI.
 
-No meeting audio, transcript, or summary is sent to a hosted AI API. The application runs FastAPI, whisper.cpp, pyannote, llama.cpp, and React locally or in Docker.
+No meeting audio, transcript, or summary is sent to a hosted AI API. The application runs FastAPI, whisper.cpp, pyannote, llama.cpp, LangChain, and React locally or in Docker.
+
+**Documentation:** [docs/](docs/README.md): [architecture](docs/architecture.md), [search and chat (RAG)](docs/rag.md), [API](docs/api.md), [configuration](docs/configuration.md), [frontend](docs/frontend.md), [dependencies](docs/dependencies.md).
 
 <img width="1794" height="940" alt="image" src="https://github.com/user-attachments/assets/2e29401f-28e6-42ef-951c-ba5f6c95ad2c" />
 
@@ -16,17 +18,14 @@ https://github.com/user-attachments/assets/7758476e-ba4f-434e-8f06-6089b796b38f
 ## What CharchaNotes does
 
 - Uploads MP3, MP4, M4A, WAV, WebM, OGG, and FLAC recordings.
-- Stores meeting metadata in SQLite and meeting artifacts under `data/meetings/{meeting_id}/`.
-- Transcribes audio with whisper.cpp using the `ggml-small.bin` model.
-- Detects speakers with `pyannote/speaker-diarization-community-1`.
-- Aligns diarization intervals with Whisper segments using temporal overlap.
-- Sends the plain transcript to a local llama.cpp OpenAI-compatible endpoint.
-- Generates a structured JSON summary containing an overview, key points, decisions, and action items.
-- Plays the original recording with click-to-seek transcript synchronization.
-- Highlights the active transcript segment while audio plays.
-- Saves human-readable speaker labels for each meeting.
-- Retries the complete pipeline after a failed run.
-- Deletes one meeting or multiple selected meetings, including stored files.
+- Transcribes with whisper.cpp (`ggml-small`) and detects speakers with `pyannote/speaker-diarization-community-1`.
+- **Asks who is who before summarizing**: plays a short clip of each voice and lets you type their name.
+- Writes a structured summary (overview, key points, decisions, action items with owners and deadlines) with Qwen3-8B, using the names. Long meetings are summarized in parts first (map-reduce).
+- **Video player with captions**: the line being spoken with the speaker's name, a seek bar coloured by speaker, keyboard shortcuts, `.srt` subtitle download.
+- Line-by-line transcript that follows playback; click a line to play from there; find in transcript.
+- **Ask your meetings** (RAG with LangChain): questions across all meetings or about one meeting, answered with citations that play the moment they came from. Hybrid keyword (BM25) + vector (FAISS) retrieval, chunking with overlap, prompt templates. See [docs/rag.md](docs/rag.md).
+- Rename speakers or meetings at any time; rewrite the summary with new names.
+- Retries the pipeline after a failure; deletes one or several meetings with their files.
 
 ## Architecture
 
@@ -37,10 +36,15 @@ Browser
         | REST / audio streaming
         v
 FastAPI + Uvicorn
-  upload, status, artifacts, retry, delete, speaker labels
+  upload, status, artifacts, retry, delete, speaker names, search, chat
         |
         +--> Background pipeline
-        |      whisper.cpp -> pyannote -> alignment -> llama.cpp
+        |      whisper.cpp -> pyannote -> alignment -> (you name speakers)
+        |      -> llama.cpp summary -> search index
+        |
+        +--> Search and chat (LangChain)
+        |      chunks -> e5 embeddings -> FAISS + BM25 -> prompt -> Qwen3
+        |      data/rag/
         |
         +--> SQLite: data/meetings.db
         +--> Files: data/meetings/{uuid}/
@@ -49,7 +53,7 @@ FastAPI + Uvicorn
                Qwen3-8B-GGUF:Q4_K_M
 ```
 
-In Docker, Nginx serves the compiled React application and proxies `/health` and `/meetings...` requests to FastAPI. The browser therefore uses one origin: `http://localhost:5173`.
+In Docker, Nginx serves the compiled React application and proxies `/health`, `/meetings...`, `/search` and `/chat` requests to FastAPI (page loads of `/meetings/<id>` get the app; see [docs/architecture.md](docs/architecture.md#one-url-two-meanings)). The browser therefore uses one origin: `http://localhost:5173`.
 
 ## Docker setup
 
@@ -215,8 +219,12 @@ WHISPER_CLI_PATH=/usr/local/bin/whisper-cli
 WHISPER_MODEL_PATH=/models/whisper/ggml-small.bin
 LLAMA_URL=http://llama-server:8080/v1/chat/completions
 LLAMA_MODEL=Qwen3-8B
+LLAMA_TEMPERATURE=0.1
+EMBEDDING_MODEL=intfloat/multilingual-e5-small
 CORS_ORIGINS=*
 ```
+
+Every variable, including search and chat settings: [docs/configuration.md](docs/configuration.md).
 
 ## Local development
 
@@ -275,50 +283,33 @@ The current local worker uses a single `ThreadPoolExecutor` worker. This is appr
 
 ### Pipeline states
 
-A meeting normally moves through:
-
 ```
-uploaded -> queued -> transcribing -> transcribed
-         -> diarizing -> summarizing -> completed
+uploaded -> queued -> transcribing -> transcribed -> diarizing
+         -> awaiting_speakers (you name the voices) -> summarizing -> completed
 ```
 
-If any stage raises an exception, the meeting becomes `failed`.
+Any failing step sets `failed`. Details: [docs/architecture.md](docs/architecture.md#processing-a-recording).
 
-Retrying a failed meeting:
-
-- Removes stale transcript, diarization, speaker-transcript, and summary outputs.
-- Clears derived metadata.
-- Keeps the original recording.
-- Runs transcription, diarization, alignment, and summarization again from the beginning.
+Retrying a failed meeting removes generated files (keeping the recording) and runs everything again.
 
 ### API endpoints
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/health` | Returns API health status. |
-| GET | `/meetings` | Lists meetings newest first. |
-| POST | `/meetings` | Uploads a recording with multipart `file` and optional `title`. |
-| GET | `/meetings/{id}` | Returns meeting metadata and processing status. |
-| POST | `/meetings/{id}/retry` | Queues a complete retry for a failed meeting. |
-| GET | `/meetings/{id}/transcript` | Returns the raw Whisper transcript. |
-| GET | `/meetings/{id}/speaker-transcript` | Returns the aligned transcript and saved labels. |
-| PUT | `/meetings/{id}/speakers` | Saves a JSON speaker-ID-to-label map. |
-| GET | `/meetings/{id}/summary` | Returns the structured summary JSON. |
-| GET | `/meetings/{id}/audio` | Streams the original recording. |
-| DELETE | `/meetings/{id}` | Deletes the database row and meeting directory. |
+| GET | `/health` | API health |
+| GET / POST | `/meetings` | List meetings / upload a recording |
+| GET / PATCH / DELETE | `/meetings/{id}` | Details / rename / delete |
+| POST | `/meetings/{id}/retry` | Process again |
+| GET | `/meetings/{id}/audio` | The recording (seekable) |
+| GET | `/meetings/{id}/transcript`, `/speaker-transcript`, `/summary` | Results |
+| GET | `/meetings/{id}/speaker-samples` | Clips of each voice for naming |
+| POST | `/meetings/{id}/summarize` | Save speaker names and write the summary |
+| PUT | `/meetings/{id}/speakers` | Save speaker names only |
+| GET | `/search` | Hybrid search over all meetings or one |
+| POST | `/chat` | Streamed answer with sources |
+| GET / POST | `/search/status`, `/search/reindex` | Index status / rebuild |
 
-The speaker-label request body is:
-
-```json
-{
-  "names": {
-    "SPEAKER_00": "Priya",
-    "SPEAKER_01": "Arjun"
-  }
-}
-```
-
-Saved labels are stored in SQLite and written to each speaker transcript segment as `speaker_label`, while the raw `speaker` ID remains available.
+Full reference with examples: [docs/api.md](docs/api.md).
 
 ### Storage
 
@@ -337,6 +328,9 @@ data/meetings/{uuid}/
   diarization.json
   speaker_transcript.json
   summary.json
+data/rag/
+  faiss/              search index (vectors)
+  manifest.json       which chunks belong to which meeting
 ```
 
 The Docker Compose backend mounts `./data:/app/data`, so recordings and generated artifacts remain on the host.
@@ -352,7 +346,7 @@ http://llama-server:8080/v1/chat/completions
 The backend sends:
 
 - Model: `Qwen3-8B`
-- Temperature: `0.1`
+- Temperature: `0.1` (`LLAMA_TEMPERATURE`, also llama-server's default via `--temp`)
 - Maximum output tokens: `1200`
 - Thinking disabled through `chat_template_kwargs.enable_thinking=false`
 - JSON schema response format
@@ -363,36 +357,16 @@ The model server itself is started with:
 -hf Qwen/Qwen3-8B-GGUF:Q4_K_M
 -ngl 99
 -c 8192
+--temp 0.1
 --host 0.0.0.0
 --port 8080
 ```
 
-### System prompt
+### Prompts
 
-The summarizer currently sends this system prompt:
+All prompts are LangChain prompt templates in `ai/rag/prompts.py`: the summary prompt (`SUMMARY_PROMPT`), notes for long meetings (`MAP_NOTES_PROMPT`), and the chat prompts (`CONDENSE_PROMPT`, `ANSWER_PROMPT`). The summary tells Qwen that each line is `[timestamp] Speaker: text`, that names came from the user, and to assign action items only when the transcript makes the owner clear.
 
-```text
-You are a meeting analysis assistant.
-
-Analyze the provided meeting transcript and extract useful,
-factual information.
-
-IMPORTANT RULES:
-
-1. Only use information explicitly supported by the transcript.
-2. Do not invent people, decisions, tasks, deadlines, or facts.
-3. Do not infer speaker identities because the transcript does
-   not contain speaker labels.
-4. If an action item's assignee is not explicitly mentioned,
-   use "Unknown".
-5. If an action item's deadline is not explicitly mentioned,
-   use "Unknown".
-6. Keep deadlines in the wording used in the transcript.
-7. Produce a concise but useful summary.
-8. Do not include irrelevant information.
-```
-
-The user prompt adds the timestamped plain transcript and explicitly tells Qwen that timestamps are references, not speaker labels. Summaries are constrained by `SUMMARY_SCHEMA` to:
+Summaries are constrained by `SUMMARY_SCHEMA` (llama.cpp JSON-schema mode) to:
 
 ```json
 {
@@ -411,29 +385,12 @@ The user prompt adds the timestamped plain transcript and explicitly tells Qwen 
 
 ## Frontend specification
 
-The frontend is a React 19 + TypeScript + Vite single-page application.
+React 19 + TypeScript + Vite. Pages: meetings list (`/`), meeting (`/meetings/:id`), Ask (`/ask`), Settings (`/settings`).
 
-### Dashboard
+- **Meeting page**: video/audio player with speaker captions and a speaker-coloured seek bar, synchronized transcript, "Who's speaking?" naming step, summary, and **Ask about this meeting** chat.
+- **Ask page**: chat across all meetings with matching moments beside it.
 
-- Displays total meetings, recorded time, and completed AI-processing count.
-- Searches meeting titles, filenames, and detected languages.
-- Opens individual meeting pages.
-- Uploads new recordings through a drag-and-drop modal.
-- Supports selection mode for one or more meetings.
-- Selects all meetings currently visible through search.
-- Deletes selected meetings after explicit confirmation.
-
-### Meeting page
-
-- Shows title, filename, creation date, duration, language, and status.
-- Streams the original audio from FastAPI.
-- Displays synchronized speaker-aware transcript segments.
-- Clicks transcript segments to seek audio.
-- Automatically scrolls to the active segment while playing.
-- Shows AI overview, key points, decisions, and action items.
-- Allows speaker labels to be renamed and saved.
-- Shows a retry action when the pipeline fails.
-- Allows the current meeting to be deleted.
+Details, keyboard shortcuts and design notes: [docs/frontend.md](docs/frontend.md).
 
 ### Frontend configuration
 
@@ -510,6 +467,8 @@ Stop the stack, then remove the host data directory contents you no longer need.
 ```
 CharchaNotes/
   ai/                  Whisper, diarization, alignment, summarization pipeline
+  ai/rag/              Search and chat: chunking, retrieval, prompts (LangChain)
+  docs/                Documentation
   api/                 FastAPI application and routes
   backend/             SQLite and filesystem storage
   frontend/            React/Vite application and Nginx configuration
@@ -524,7 +483,3 @@ CharchaNotes/
 ## License
 
 This project is for personal use.
-
-### Meeting renaming
-
-Open any meeting and use the **Rename** control beside its title. CharchaNotes sends the new title to FastAPI with PATCH /meetings/{id}; the backend validates that it is not empty, stores it in SQLite, and the updated title is reflected in the dashboard and recent-meetings list.

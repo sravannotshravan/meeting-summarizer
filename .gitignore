@@ -53,3 +53,7 @@ summaries/
 transcripts/
 test_summary.json
 EOF
+
+# Search index (contains meeting text) and local run logs
+data/rag/
+logs/

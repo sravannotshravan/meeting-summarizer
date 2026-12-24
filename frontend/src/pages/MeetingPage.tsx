@@ -1,279 +1,184 @@
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowLeft,
-  CheckCircle2,
-  ChevronRight,
-  Clock,
-  FileAudio,
-  Pencil,
-  RotateCcw,
-  Save,
-  Trash2,
-  ListChecks,
+  Check,
   LoaderCircle,
   MessageSquareText,
-  Sparkles,
-  User,
+  Pencil,
+  RotateCcw,
+  Search,
+  Trash2,
+  Users,
+  X,
 } from "lucide-react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import MediaPlayer, { type MediaPlayerHandle, type PlayerClip } from "../components/MediaPlayer";
+import ChatPanel from "../components/ChatPanel";
+import SpeakerNamer from "../components/SpeakerNamer";
+import StatusPill from "../components/StatusPill";
+import ThemePicker from "../components/ThemePicker";
 import {
   deleteMeeting,
   getMeeting,
   getSpeakerTranscript,
   getSummary,
-  retryMeeting,
+  mediaUrl,
   renameMeeting,
+  retryMeeting,
+  summarizeMeeting,
   updateSpeakerNames,
-  API_BASE_URL,
 } from "../lib/api";
-import type {
-  Meeting,
-  SpeakerTranscript,
-  SpeakerTranscriptSegment,
-  Summary,
-} from "../types/meeting";
-
-// ── Speaker colors ──────────────────────────────────────────
-
-const SPEAKER_COLORS = [
-  "#7c9aff", // blue
-  "#f5a673", // orange
-  "#82ddb5", // green
-  "#d7a0f0", // purple
-  "#f27a8a", // pink
-  "#5cc8e0", // cyan
-  "#e8d46a", // yellow
-  "#f08080", // coral
-];
-
-function getSpeakerColor(
-  speaker: string,
-  speakerMap: Map<string, number>,
-): string {
-  if (!speakerMap.has(speaker)) {
-    speakerMap.set(speaker, speakerMap.size);
-  }
-
-  return SPEAKER_COLORS[speakerMap.get(speaker)! % SPEAKER_COLORS.length];
-}
-
-function speakerLabel(speaker: string): string {
-  if (speaker === "UNKNOWN") return "Unknown";
-
-  const match = speaker.match(/(\d+)$/);
-
-  if (match) {
-    return `Speaker ${parseInt(match[1], 10) + 1}`;
-  }
-
-  return speaker;
-}
-
-// ── Formatters ──────────────────────────────────────────────
-
-function formatDuration(seconds: number | null): string {
-  if (seconds === null) return "-";
-
-  const total = Math.round(seconds);
-  const minutes = Math.floor(total / 60);
-  const remaining = total % 60;
-
-  return `${minutes}:${remaining.toString().padStart(2, "0")}`;
-}
-
-function formatTimestamp(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-
-  return `${mins}:${secs.toString().padStart(2, "0")}`;
-}
-
-function formatDate(dateString: string): string {
-  return new Date(dateString).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
-
-// ── Component ───────────────────────────────────────────────
+import { formatClock, formatDateTime, formatLength, languageName } from "../lib/format";
+import { loadPreferences } from "../lib/preferences";
+import {
+  buildSpeakerColors,
+  defaultSpeakerLabel,
+  segmentAt,
+  speakerOrder,
+  talkTimes,
+  UNKNOWN_COLOR,
+} from "../lib/speakers";
+import { PIPELINE_STEPS, isWorking, pipelineStep } from "../lib/status";
+import { buildSrt, downloadText } from "../lib/subtitles";
+import type { Meeting, SearchSource, SpeakerTranscript, Summary } from "../types/meeting";
 
 export default function MeetingPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const startAt = Number(searchParams.get("t")) || undefined;
+  const [chatOpen, setChatOpen] = useState(false);
+  const [preferences] = useState(loadPreferences);
 
-  // Data
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [transcript, setTranscript] = useState<SpeakerTranscript | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
-  const [speakerNames, setSpeakerNames] = useState<Record<string, string>>({});
-  const [editingSpeakers, setEditingSpeakers] = useState(false);
-  const [savingSpeakers, setSavingSpeakers] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [speakerSaveMessage, setSpeakerSaveMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  // Audio sync
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const [activeIndex, setActiveIndex] = useState<number>(-1);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const segmentRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const speakerColorMap = useRef<Map<string, number>>(new Map());
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [renamingSpeakers, setRenamingSpeakers] = useState(false);
 
-  // ── Fetch meeting data ──────────────────────────────────
+  const playerRef = useRef<MediaPlayerHandle>(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [activeClip, setActiveClip] = useState<PlayerClip | null>(null);
+  const [follow, setFollow] = useState(preferences.autoFollowTranscript);
+  const [query, setQuery] = useState("");
+  const listRef = useRef<HTMLOListElement>(null);
+  const lastStatus = useRef<string | null>(null);
 
-  const fetchMeetingData = useCallback(
-    async (showLoading = true) => {
-      if (!id) return;
+  // ── Data ────────────────────────────────────────────────
 
-      try {
-        if (showLoading) {
-          setLoading(true);
-          setError(null);
-        }
+  const loadArtifacts = useCallback(async (meetingId: string) => {
+    const [transcriptResult, summaryResult] = await Promise.allSettled([
+      getSpeakerTranscript(meetingId),
+      getSummary(meetingId),
+    ]);
 
-        const meetingData = await getMeeting(id);
-        setMeeting(meetingData);
-        setSpeakerNames(meetingData.speaker_names ?? {});
+    if (transcriptResult.status === "fulfilled") setTranscript(transcriptResult.value);
+    if (summaryResult.status === "fulfilled") setSummary(summaryResult.value);
+  }, []);
 
-        // If completed or transcribed, fetch transcript & summary
-        const [transcriptResult, summaryResult] = await Promise.allSettled([
-          getSpeakerTranscript(id),
-          getSummary(id),
-        ]);
+  const refresh = useCallback(async () => {
+    if (!id) return;
 
-        if (transcriptResult.status === "fulfilled") {
-          setTranscript(transcriptResult.value);
-        }
+    const data = await getMeeting(id);
+    setMeeting(data);
 
-        if (summaryResult.status === "fulfilled") {
-          setSummary(summaryResult.value);
-        }
-      } catch (err) {
-        console.error(err);
-        if (showLoading) {
-          setError("Unable to load this meeting.");
-        }
-      } finally {
-        if (showLoading) {
-          setLoading(false);
-        }
-      }
-    },
-    [id],
-  );
+    if (data.status !== lastStatus.current) {
+      lastStatus.current = data.status;
+      await loadArtifacts(id);
+    }
+  }, [id, loadArtifacts]);
 
   useEffect(() => {
-    fetchMeetingData(true);
-  }, [fetchMeetingData]);
+    lastStatus.current = null;
 
-  // ── Polling while processing ────────────────────────────
+    // refresh() only sets state after awaiting the API, not synchronously.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    refresh()
+      .catch(() => setLoadError("This meeting couldn't be loaded. Check that the backend is running."))
+      .finally(() => setLoading(false));
+  }, [refresh]);
+
+  const status = meeting?.status ?? "";
+  const working = isWorking(status);
 
   useEffect(() => {
-    if (!meeting) return;
+    if (!working) return;
 
-    const isProcessing =
-      meeting.status !== "completed" && meeting.status !== "failed";
-
-    if (!isProcessing) return;
-
-    const interval = setInterval(() => {
-      fetchMeetingData(false);
+    const timer = setInterval(() => {
+      refresh().catch(() => undefined);
     }, 2500);
 
-    return () => clearInterval(interval);
-  }, [meeting?.status, fetchMeetingData]);
+    return () => clearInterval(timer);
+  }, [working, refresh]);
 
-  // ── Audio sync ──────────────────────────────────────────
+  // ── Speakers ────────────────────────────────────────────
 
-  const findActiveSegment = useCallback(
-    (time: number): number => {
-      if (!transcript) return -1;
+  const segments = useMemo(() => transcript?.segments ?? [], [transcript]);
+  const speakers = useMemo(() => speakerOrder(segments), [segments]);
+  const colors = useMemo(() => buildSpeakerColors(speakers), [speakers]);
+  const talk = useMemo(() => talkTimes(segments), [segments]);
+  const totalTalk = Object.values(talk).reduce((sum, value) => sum + value, 0);
+  const names = meeting?.speaker_names ?? {};
 
-      const segments = transcript.segments;
+  const nameOf = useCallback(
+    (speaker: string) => names[speaker] || defaultSpeakerLabel(speaker),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [meeting?.speaker_names],
+  );
 
-      for (let i = 0; i < segments.length; i++) {
-        if (time >= segments[i].start && time < segments[i].end) {
-          return i;
-        }
-      }
+  // ── Playback sync ───────────────────────────────────────
 
-      // If between segments, find closest upcoming
-      for (let i = 0; i < segments.length; i++) {
-        if (time < segments[i].start) {
-          if (i > 0 && time >= segments[i - 1].end) {
-            const gapToPrev = time - segments[i - 1].end;
-            const gapToNext = segments[i].start - time;
-            return gapToPrev < gapToNext ? i - 1 : -1;
-          }
-          return -1;
-        }
-      }
-
-      return -1;
-    },
-    [transcript],
+  const onTime = useCallback(
+    (time: number) => setActiveIndex(segmentAt(segments, time)),
+    [segments],
   );
 
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio || !transcript) return;
+    if (!follow || query || activeIndex < 0) return;
 
-    const handleTimeUpdate = () => {
-      const index = findActiveSegment(audio.currentTime);
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`);
+    if (!list || !row) return;
 
-      setActiveIndex((prev) => {
-        if (prev !== index && index >= 0) {
-          // Auto-scroll
-          const el = segmentRefs.current.get(index);
-          if (el) {
-            el.scrollIntoView({
-              behavior: "smooth",
-              block: "center",
-            });
-          }
-        }
-        return index;
-      });
-    };
+    list.scrollTo({
+      top: row.offsetTop - list.clientHeight / 3,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  }, [activeIndex, follow, query]);
 
-    const handlePlay = () => setIsPlaying(true);
-    const handlePause = () => setIsPlaying(false);
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const rows = segments.map((segment, index) => ({ segment, index }));
 
-    audio.addEventListener("timeupdate", handleTimeUpdate);
-    audio.addEventListener("play", handlePlay);
-    audio.addEventListener("pause", handlePause);
+    if (!needle) return rows;
 
-    return () => {
-      audio.removeEventListener("timeupdate", handleTimeUpdate);
-      audio.removeEventListener("play", handlePlay);
-      audio.removeEventListener("pause", handlePause);
-    };
-  }, [transcript, findActiveSegment]);
+    return rows.filter(
+      ({ segment }) =>
+        segment.text.toLowerCase().includes(needle) ||
+        nameOf(segment.speaker).toLowerCase().includes(needle),
+    );
+  }, [segments, query, nameOf]);
 
-  // ── Click to seek ───────────────────────────────────────
+  // ── Actions ─────────────────────────────────────────────
 
-  const seekTo = (time: number) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    audio.currentTime = time;
-
-    if (audio.paused) {
-      audio.play();
-    }
-  };
+  const fail = (err: unknown, fallback: string) =>
+    setActionError(err instanceof Error ? err.message : fallback);
 
   const handleDelete = async () => {
-    if (!id || !window.confirm("Delete this meeting and all of its files?")) return;
+    if (!id) return;
+    if (preferences.confirmDelete && !window.confirm("Delete this meeting, its recording and its notes?")) return;
 
     try {
-      setActionError(null);
       await deleteMeeting(id);
       navigate("/");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Unable to delete meeting.");
+      fail(err, "The meeting couldn't be deleted.");
     }
   };
 
@@ -283,393 +188,506 @@ export default function MeetingPage() {
     try {
       setActionError(null);
       await retryMeeting(id);
-      await fetchMeetingData(false);
+      await refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Unable to retry meeting.");
+      fail(err, "Processing couldn't be restarted.");
     }
   };
 
-  const handleSaveSpeakers = async () => {
-    if (!id) return;
+  const saveTitle = async () => {
+    if (!id || !meeting) return;
+
+    const next = titleDraft.trim();
+    setEditingTitle(false);
+    if (!next || next === meeting.title) return;
 
     try {
-      setSavingSpeakers(true);
-      setActionError(null);
-      setSpeakerSaveMessage(null);
-      const result = await updateSpeakerNames(id, speakerNames);
-      setSpeakerNames(result.speaker_names);
-      setSpeakerSaveMessage("Labels saved");
-      setEditingSpeakers(false);
+      const result = await renameMeeting(id, next);
+      setMeeting({ ...meeting, title: result.title });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Unable to save speaker names.");
-    } finally {
-      setSavingSpeakers(false);
+      fail(err, "The meeting couldn't be renamed.");
     }
   };
-  // ── Loading / Error states ──────────────────────────────
+
+  const startSummary = async (speakerNames: Record<string, string>) => {
+    if (!id) return;
+
+    playerRef.current?.pause();
+    const result = await summarizeMeeting(id, speakerNames);
+    setRenamingSpeakers(false);
+    setMeeting((current) =>
+      current ? { ...current, status: result.status, speaker_names: result.speaker_names } : current,
+    );
+    lastStatus.current = result.status;
+    await loadArtifacts(id);
+  };
+
+  const saveNamesOnly = async (speakerNames: Record<string, string>) => {
+    if (!id) return;
+
+    const result = await updateSpeakerNames(id, speakerNames);
+    setMeeting((current) => (current ? { ...current, speaker_names: result.speaker_names } : current));
+    setRenamingSpeakers(false);
+    await loadArtifacts(id);
+  };
+
+  useEffect(() => {
+    if (!chatOpen) return;
+
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && setChatOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [chatOpen]);
+
+  const openSource = (source: SearchSource) => {
+    if (source.meeting_id !== id) {
+      navigate(`/meetings/${source.meeting_id}?t=${Math.floor(source.start)}`);
+    } else if (source.kind === "transcript") {
+      playerRef.current?.seek(source.start, true);
+    }
+  };
+
+  const playClip = (clip: { start: number; end: number }) =>
+    playerRef.current?.playRange(clip.start, clip.end);
+
+  // ── States ──────────────────────────────────────────────
 
   if (loading) {
     return (
-      <div className="meeting-page-state">
-        <LoaderCircle className="spinner" size={25} />
-        <span>Loading meeting...</span>
+      <div className="page-state">
+        <LoaderCircle className="spinner" size={22} />
+        Loading the meeting
       </div>
     );
   }
 
-  if (error || !meeting) {
+  if (loadError || !meeting || !id) {
     return (
-      <div className="meeting-page-state">
-        <strong>{error ?? "Meeting not found."}</strong>
-
-        <button onClick={() => navigate("/")}>Back to meetings</button>
+      <div className="page-state">
+        <p>{loadError ?? "This meeting doesn't exist any more."}</p>
+        <button className="button button--secondary" onClick={() => navigate("/")}>
+          Back to meetings
+        </button>
       </div>
     );
   }
 
-  // ── Render helpers ──────────────────────────────────────
+  const step = pipelineStep(status);
+  const details = [
+    formatDateTime(meeting.created_at),
+    formatLength(meeting.duration),
+    languageName(meeting.language),
+  ].filter(Boolean);
 
-  const segments: SpeakerTranscriptSegment[] = transcript?.segments ?? [];
-  const speakers = Array.from(new Set(segments.map((segment) => segment.speaker)));
-  const isProcessing =
-    meeting.status !== "completed" && meeting.status !== "failed";
+  const canRename =
+    !!transcript && speakers.some((speaker) => speaker !== "UNKNOWN") &&
+    (status === "completed" || status === "failed");
 
-  const renderTranscript = () => {
-    if (!transcript || segments.length === 0) {
+  // ── Right-hand / lower content ──────────────────────────
+
+  const renderWork = () => {
+    if (status === "awaiting_speakers") {
       return (
-        <div className="panel-placeholder">
-          {isProcessing ? (
-            <div className="processing-indicator">
-              <LoaderCircle className="spinner" size={20} />
-              <span>
-                {meeting.status === "transcribing"
-                  ? "Whisper is transcribing audio..."
-                  : meeting.status === "diarizing"
-                    ? "Pyannote is identifying speakers..."
-                    : "Transcript will appear shortly..."}
-              </span>
-            </div>
-          ) : (
-            <span>No transcript available for this meeting.</span>
-          )}
-        </div>
+        <SpeakerNamer
+          meetingId={id}
+          colors={colors}
+          initialNames={names}
+          activeClip={activeClip}
+          onPlayClip={playClip}
+          onStopClip={() => playerRef.current?.pause()}
+          title="Who's speaking?"
+          intro="Play a clip of each voice and type who it is. The summary will use these names, for example to say who agreed to do what."
+          actions={[
+            { label: "Summarize with these names", run: startSummary },
+            { label: "Skip naming", run: startSummary, kind: "quiet", withoutNames: true },
+          ]}
+        />
       );
     }
 
-    return (
-      <div className="transcript-scroll">
-        {segments.map((segment, index) => {
-          const isActive = index === activeIndex;
-          const color = getSpeakerColor(
-            segment.speaker,
-            speakerColorMap.current,
-          );
+    if (renamingSpeakers) {
+      return (
+        <SpeakerNamer
+          meetingId={id}
+          colors={colors}
+          initialNames={names}
+          activeClip={activeClip}
+          onPlayClip={playClip}
+          onStopClip={() => playerRef.current?.pause()}
+          title="Rename speakers"
+          intro="New names show up in the transcript and captions straight away. Rewrite the summary to use them there too."
+          actions={[
+            { label: "Save and rewrite summary", run: startSummary },
+            { label: "Save names", run: saveNamesOnly, kind: "secondary" },
+            { label: "Cancel", run: () => setRenamingSpeakers(false), kind: "quiet" },
+          ]}
+        />
+      );
+    }
 
-          return (
-            <div
-              key={index}
-              ref={(el) => {
-                if (el) segmentRefs.current.set(index, el);
-              }}
-              className={`transcript-segment ${isActive ? "active" : ""} ${isPlaying && !isActive ? "dimmed" : ""}`}
-              onClick={() => seekTo(segment.start)}
-            >
-              <div className="segment-timestamp">
-                {formatTimestamp(segment.start)}
-              </div>
-
-              <div
-                className="segment-speaker-dot"
-                style={{ background: color }}
-              />
-
-              <div className="segment-body">
-                <span
-                  className="segment-speaker"
-                  style={{ color }}
-                >
-                  {speakerNames[segment.speaker] || segment.speaker_label || speakerLabel(segment.speaker)}
+    if (working) {
+      return (
+        <section className="progress" aria-live="polite">
+          <h2>Working on it</h2>
+          <ol className="progress-steps">
+            {PIPELINE_STEPS.map((label, index) => (
+              <li
+                key={label}
+                className={index < step ? "is-done" : index === step ? "is-current" : ""}
+              >
+                <span className="progress-marker">
+                  {index < step ? <Check size={13} /> : index + 1}
                 </span>
-
-                <span className="segment-text">{segment.text}</span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    );
-  };
-
-  const renderSummary = () => {
-    if (!summary) {
-      return (
-        <div className="panel-placeholder">
-          {isProcessing ? (
-            <div className="processing-indicator">
-              <Sparkles className="spinner" size={20} />
-              <span>
-                {meeting.status === "summarizing"
-                  ? "Qwen3 is generating meeting summary..."
-                  : "Summary will be generated once transcript is ready..."}
-              </span>
-            </div>
-          ) : (
-            <span>No summary available for this meeting.</span>
-          )}
-        </div>
+                {label}
+                {index === step && <LoaderCircle className="spinner" size={14} />}
+              </li>
+            ))}
+          </ol>
+          <p className="progress-note">
+            You can leave this page. Processing carries on, and the meeting will
+            ask you to name the speakers when it gets there.
+          </p>
+        </section>
       );
     }
 
+    if (status === "failed" && !summary) {
+      return (
+        <section className="notice notice--failed">
+          <h2>Processing stopped</h2>
+          <p>
+            Something went wrong while processing this recording. The backend
+            log has the details. Try again, or rename the speakers to rewrite
+            just the summary if the transcript is already here.
+          </p>
+          <button className="button button--primary" onClick={handleRetry}>
+            <RotateCcw size={15} />
+            Process again
+          </button>
+        </section>
+      );
+    }
+
+    if (!summary) {
+      return <p className="notice">There's no summary for this meeting.</p>;
+    }
+
     return (
-      <div className="summary-scroll">
-        {/* Overview */}
-        <div className="summary-section">
-          <div className="summary-section-header">
-            <MessageSquareText size={15} />
-            <h3>Overview</h3>
-          </div>
+      <section className="summary">
+        <h2>Summary</h2>
+        <p className="summary-overview">{summary.summary}</p>
 
-          <p className="summary-text">{summary.summary}</p>
-        </div>
-
-        {/* Key Points */}
         {summary.key_points.length > 0 && (
-          <div className="summary-section">
-            <div className="summary-section-header">
-              <Sparkles size={15} />
-              <h3>Key Points</h3>
-            </div>
-
-            <ul className="summary-list">
-              {summary.key_points.map((point, i) => (
-                <li key={i}>
-                  <ChevronRight size={13} />
-                  <span>{point}</span>
-                </li>
+          <>
+            <h3>Key points</h3>
+            <ul className="summary-points">
+              {summary.key_points.map((point, index) => (
+                <li key={index}>{point}</li>
               ))}
             </ul>
-          </div>
+          </>
         )}
 
-        {/* Decisions */}
         {summary.decisions.length > 0 && (
-          <div className="summary-section">
-            <div className="summary-section-header">
-              <CheckCircle2 size={15} />
-              <h3>Decisions</h3>
-            </div>
-
-            <ul className="summary-list decisions-list">
-              {summary.decisions.map((decision, i) => (
-                <li key={i}>
-                  <CheckCircle2 size={13} />
-                  <span>{decision}</span>
-                </li>
+          <>
+            <h3>Decisions</h3>
+            <ul className="summary-points summary-points--decisions">
+              {summary.decisions.map((decision, index) => (
+                <li key={index}>{decision}</li>
               ))}
             </ul>
-          </div>
+          </>
         )}
 
-        {/* Action Items */}
         {summary.action_items.length > 0 && (
-          <div className="summary-section">
-            <div className="summary-section-header">
-              <ListChecks size={15} />
-              <h3>Action Items</h3>
-            </div>
-
-            <div className="action-items">
-              {summary.action_items.map((item, i) => (
-                <div className="action-item-card" key={i}>
-                  <p className="action-task">{item.task}</p>
-
-                  <div className="action-meta">
-                    <span className="action-chip">
-                      <User size={11} />
+          <>
+            <h3>Action items</h3>
+            <table className="summary-actions">
+              <thead>
+                <tr>
+                  <th scope="col">Task</th>
+                  <th scope="col">Who</th>
+                  <th scope="col">When</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.action_items.map((item, index) => (
+                  <tr key={index}>
+                    <td>{item.task}</td>
+                    <td className={item.assignee === "Unknown" ? "is-unknown" : ""}>
                       {item.assignee}
-                    </span>
-
-                    <span className="action-chip">
-                      <Clock size={11} />
+                    </td>
+                    <td className={item.deadline === "Unknown" ? "is-unknown" : ""}>
                       {item.deadline}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
-      </div>
+      </section>
     );
   };
 
   // ── Page ────────────────────────────────────────────────
 
   return (
-    <div className="meeting-page">
-      <header className="meeting-header">
-        <button className="back-button" onClick={() => navigate("/")}>
-          <ArrowLeft size={18} />
+    <div className="meeting">
+      <header className="meeting-bar">
+        <button className="back-link" onClick={() => navigate("/")}>
+          <ArrowLeft size={16} />
           Meetings
         </button>
 
-        <div className="meeting-header-info">
-          <div className="meeting-file-icon">
-            <FileAudio size={22} />
-          </div>
-
-          <div>
-            <div className="meeting-title-line">
-              <h1>{meeting.title}</h1>
-              <button
-                className="meeting-title-edit-button"
-                onClick={async () => {
-                  const nextTitle = window.prompt("Rename meeting", meeting.title);
-                  if (!id || nextTitle === null || !nextTitle.trim()) return;
-                  try {
-                    const result = await renameMeeting(id, nextTitle);
-                    setMeeting((current) => current ? { ...current, title: result.title } : current);
-                    window.dispatchEvent(new CustomEvent("meeting-renamed", { detail: result }));
-                  } catch (err) {
-                    setActionError(err instanceof Error ? err.message : "Unable to rename meeting.");
-                  }
-                }}
-                aria-label="Rename meeting"
-              >
-                <Pencil size={13} />
-                Rename
+        <div className="meeting-heading">
+          {editingTitle ? (
+            <form
+              className="title-edit"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveTitle();
+              }}
+            >
+              <input
+                autoFocus
+                value={titleDraft}
+                aria-label="Meeting title"
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onKeyDown={(event) => event.key === "Escape" && setEditingTitle(false)}
+              />
+              <button type="submit" className="icon-button" aria-label="Save title">
+                <Check size={16} />
               </button>
-            </div>
-
-
-            <p>
-              {meeting.original_filename} · {formatDate(meeting.created_at)}
-            </p>
-          </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Cancel"
+                onClick={() => setEditingTitle(false)}
+              >
+                <X size={16} />
+              </button>
+            </form>
+          ) : (
+            <h1>
+              {meeting.title}
+              <button
+                className="icon-button title-edit-button"
+                aria-label="Rename meeting"
+                title="Rename meeting"
+                onClick={() => {
+                  setTitleDraft(meeting.title);
+                  setEditingTitle(true);
+                }}
+              >
+                <Pencil size={14} />
+              </button>
+            </h1>
+          )}
+          <p className="meeting-details">
+            {details.map((detail) => (
+              <span key={detail}>{detail}</span>
+            ))}
+          </p>
         </div>
 
-        <div className="meeting-actions">
-          {meeting.status === "failed" && (
-            <button className="meeting-action retry-action" onClick={handleRetry}>
-              <RotateCcw size={14} />
-              Retry pipeline
+        <div className="meeting-bar-actions">
+          <StatusPill status={status} />
+          {status === "completed" && (
+            <button
+              className="button button--primary"
+              aria-expanded={chatOpen}
+              onClick={() => setChatOpen((open) => !open)}
+            >
+              <MessageSquareText size={15} />
+              Ask about this meeting
             </button>
           )}
-          <button className="meeting-action delete-action" onClick={handleDelete}>
-            <Trash2 size={14} />
+          {status === "failed" && (
+            <button className="button button--secondary" onClick={handleRetry}>
+              <RotateCcw size={15} />
+              Process again
+            </button>
+          )}
+          <button className="button button--quiet button--danger" onClick={handleDelete}>
+            <Trash2 size={15} />
             Delete
           </button>
-        </div>
-
-        <div
-          className={"meeting-status " + (isProcessing ? "processing" : "completed")}
-        >
-          <span
-            className={`status-dot ${isProcessing ? "pulse" : ""}`}
-          />
-          {meeting.status}
+          <ThemePicker />
         </div>
       </header>
 
-      <main className="meeting-content">
-        <section className="audio-section">
-          <div className="audio-placeholder">
-            <FileAudio size={28} />
+      {actionError && (
+        <p className="meeting-error" role="alert">
+          {actionError}
+          <button className="icon-button" aria-label="Dismiss" onClick={() => setActionError(null)}>
+            <X size={14} />
+          </button>
+        </p>
+      )}
 
-            <div>
-              <strong>{meeting.original_filename}</strong>
+      <main className="meeting-layout">
+        <div className="meeting-main">
+          {meeting.audio_path && (
+            <MediaPlayer
+              ref={playerRef}
+              src={mediaUrl(id)}
+              segments={segments}
+              colors={colors}
+              nameOf={nameOf}
+              knownDuration={meeting.duration}
+              initialRate={Number(preferences.playbackSpeed) || 1}
+              initialCaptions={preferences.showCaptions}
+              startAt={startAt}
+              onTime={onTime}
+              onClipChange={setActiveClip}
+              onDownloadSubtitles={
+                segments.length
+                  ? () => downloadText(`${meeting.title}.srt`, buildSrt(segments, nameOf))
+                  : undefined
+              }
+            />
+          )}
 
-              <span>
-                {formatDuration(meeting.duration)} ·{" "}
-                {meeting.language?.toUpperCase() ?? "Unknown language"}
-              </span>
-            </div>
-          </div>
+          {speakers.length > 0 && (
+            <div className="speaker-strip">
+              <ul className="speaker-legend" aria-label="Speakers">
+                {speakers.map((speaker) => (
+                  <li
+                    key={speaker}
+                    style={{ "--speaker": colors[speaker] ?? UNKNOWN_COLOR } as CSSProperties}
+                  >
+                    <span className="speaker-swatch" />
+                    <span className="speaker-name">{nameOf(speaker)}</span>
+                    {totalTalk > 0 && (
+                      <span className="speaker-share">
+                        {Math.round(((talk[speaker] ?? 0) / totalTalk) * 100)}%
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
 
-          <audio
-            ref={audioRef}
-            className="audio-player"
-            controls
-            src={`${API_BASE_URL}/meetings/${meeting.id}/audio`}
-          />
-        </section>
-
-        <section className="meeting-panels">
-          <div className="transcript-panel">
-            <div className="panel-header">
-              <h2>Transcript</h2>
-
-              {transcript && (
-                <span className="panel-badge">
-                  {segments.length} segments
-                </span>
+              {canRename && !renamingSpeakers && (
+                <button
+                  className="button button--quiet"
+                  onClick={() => setRenamingSpeakers(true)}
+                >
+                  <Users size={15} />
+                  Rename speakers
+                </button>
               )}
             </div>
+          )}
 
-            {actionError && <div className="meeting-action-error">{actionError}</div>}
+          {renderWork()}
+        </div>
 
-            {transcript && speakers.length > 0 && (
-              <div className="speaker-tools">
-                <div className="speaker-tools-heading">
-                  <span>Speaker names</span>
-                  {!editingSpeakers ? (
-                    <button className="text-action" onClick={() => setEditingSpeakers(true)}>
-                      <Pencil size={12} />
-                      Rename
-                    </button>
-                  ) : (
-                    <div className="speaker-tool-actions">
-                      <button className="text-action" onClick={() => setEditingSpeakers(false)}>
-                        Cancel
-                      </button>
-                      <button className="text-action save-action" onClick={handleSaveSpeakers} disabled={savingSpeakers}>
-                        <Save size={12} />
-                        {savingSpeakers ? "Saving..." : "Save labels"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-                {speakerSaveMessage && <span className="speaker-save-message">{speakerSaveMessage}</span>}
-                <div className="speaker-list">
-                  {speakers.map((speaker) => (
-                    <label className="speaker-row" key={speaker}>
-                      <span style={{ color: getSpeakerColor(speaker, speakerColorMap.current) }}>
-                        {speakerLabel(speaker)}
-                      </span>
-                      {editingSpeakers ? (
-                        <input
-                          value={speakerNames[speaker] ?? ""}
-                          placeholder={speakerLabel(speaker)}
-                          onChange={(event) => {
-                            setSpeakerSaveMessage(null);
-                            setSpeakerNames((current) => ({
-                              ...current,
-                              [speaker]: event.target.value,
-                            }))
-                          }}
-                        />
-                      ) : (
-                        <strong>{speakerNames[speaker] || "Unnamed"}</strong>
-                      )}
-                    </label>
-                  ))}
-                </div>
-              </div>
+        <aside className="transcript" aria-label="Transcript">
+          <div className="transcript-head">
+            <h2>Transcript</h2>
+
+            {segments.length > 0 && (
+              <label className="transcript-follow">
+                <input
+                  type="checkbox"
+                  checked={follow}
+                  onChange={(event) => setFollow(event.target.checked)}
+                />
+                Follow playback
+              </label>
             )}
-
-            {renderTranscript()}
           </div>
 
-          <div className="summary-panel">
-            <div className="panel-header">
-              <h2>AI Summary</h2>
-            </div>
+          {segments.length > 0 && (
+            <label className="transcript-search">
+              <Search size={15} />
+              <span className="visually-hidden">Find in transcript</span>
+              <input
+                type="search"
+                placeholder="Find in transcript"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {query && <span className="transcript-count">{visible.length}</span>}
+            </label>
+          )}
 
-            {renderSummary()}
-          </div>
-        </section>
+          {segments.length === 0 ? (
+            <p className="transcript-empty">
+              {working
+                ? "The transcript appears here once the audio is transcribed and the speakers are found."
+                : "There's no transcript for this meeting."}
+            </p>
+          ) : (
+            <ol className="transcript-list" ref={listRef}>
+              {visible.map(({ segment, index }) => {
+                const previous = index > 0 ? segments[index - 1] : null;
+                const newSpeaker = query || !previous || previous.speaker !== segment.speaker;
+
+                return (
+                  <li
+                    key={index}
+                    data-index={index}
+                    className={
+                      "line" +
+                      (index === activeIndex ? " is-active" : "") +
+                      (newSpeaker ? " is-new-speaker" : "")
+                    }
+                    style={{ "--speaker": colors[segment.speaker] ?? UNKNOWN_COLOR } as CSSProperties}
+                  >
+                    <button
+                      className="line-button"
+                      onClick={() => playerRef.current?.seek(segment.start, true)}
+                    >
+                      <span className="line-time">{formatClock(segment.start)}</span>
+                      <span className="line-body">
+                        {newSpeaker && (
+                          <span className="line-speaker">{nameOf(segment.speaker)}</span>
+                        )}
+                        <span className="line-text">{segment.text}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+
+              {visible.length === 0 && (
+                <li className="transcript-empty">No lines match "{query}".</li>
+              )}
+            </ol>
+          )}
+        </aside>
       </main>
+
+      {chatOpen && (
+        <aside className="chat-drawer" aria-label="Ask about this meeting">
+          <div className="chat-drawer-head">
+            <h2>Ask about this meeting</h2>
+            <button
+              className="icon-button"
+              aria-label="Close the chat"
+              onClick={() => setChatOpen(false)}
+            >
+              <X size={17} />
+            </button>
+          </div>
+          <ChatPanel
+            meetingId={id}
+            onOpenSource={openSource}
+            placeholder="Ask about this meeting"
+            emptyTitle={meeting.title}
+            emptyText="Answers come from this meeting's transcript and summary. Select a citation to play that moment."
+            suggestions={[
+              "What was decided?",
+              "What are the action items, and who owns them?",
+              speakers.length > 0 && speakers[0] !== "UNKNOWN"
+                ? `What did ${nameOf(speakers[0])} say?`
+                : "What were the main topics?",
+            ]}
+          />
+        </aside>
+      )}
     </div>
   );
 }
-

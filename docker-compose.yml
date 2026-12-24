@@ -15,6 +15,12 @@ services:
       - "${LLAMA_N_GPU_LAYERS:-99}"
       - -c
       - "8192"
+      - --temp
+      - "${LLAMA_TEMPERATURE:-0.1}"
+      # One request at a time, each with the full 8192-token context. With
+      # several slots they share that context and long requests overflow it.
+      - --parallel
+      - "1"
       - --host
       - 0.0.0.0
       - --port
@@ -43,6 +49,14 @@ services:
       HF_HOME: /root/.cache/huggingface
       LLAMA_URL: http://llama-server:8080/v1/chat/completions
       LLAMA_MODEL: Qwen3-8B
+      LLAMA_TEMPERATURE: "${LLAMA_TEMPERATURE:-0.1}"
+      # Search and chat (docs/rag.md)
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}"
+      RAG_DIR: /app/data/rag
+      # Nothing leaves this computer: no LangSmith tracing, no HF telemetry.
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
+      HF_HUB_DISABLE_TELEMETRY: "1"
       WHISPER_CLI_PATH: /usr/local/bin/whisper-cli
       WHISPER_MODEL_PATH: /models/whisper/ggml-small.bin
       CORS_ORIGINS: "*"
