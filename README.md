@@ -6,14 +6,31 @@ No meeting audio, transcript, or summary is sent to a hosted AI API. The applica
 
 **Documentation:** [docs/](docs/README.md): [architecture](docs/architecture.md), [search and chat (RAG)](docs/rag.md), [API](docs/api.md), [configuration](docs/configuration.md), [frontend](docs/frontend.md), [dependencies](docs/dependencies.md).
 
-<img width="1794" height="940" alt="image" src="https://github.com/user-attachments/assets/2e29401f-28e6-42ef-951c-ba5f6c95ad2c" />
+![A meeting in CharchaNotes: video with captions, a seek bar coloured by speaker, and the transcript following playback](docs/images/meeting-light.png)
+
+## Screenshots
+
+**Name the speakers.** Play a clip of each voice and type who it is before the summary is written.
+
+![The "Who's speaking?" panel with a voice clip and a name box for each speaker](docs/images/naming.png)
+
+**Ask your meetings.** Answers cite the moments they came from, with the best matches alongside.
+
+![The Ask page answering "When is the launch?" with a citation, its sources and matching moments](docs/images/ask.png)
+
+**Summary with owners and deadlines.**
+
+![A summary with key points, decisions and a table of action items](docs/images/summary.png)
+
+**Dark mode.** Light, dark, or follow the system.
+
+![The meeting page in dark mode](docs/images/meeting-dark.png)
 
 ## Demo Video
 
+Recorded before the redesign, so it shows the earlier interface.
+
 https://github.com/user-attachments/assets/7758476e-ba4f-434e-8f06-6089b796b38f
-
-
-
 
 ## What CharchaNotes does
 
